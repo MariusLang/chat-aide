@@ -1,7 +1,7 @@
 <script lang="ts">
 	import './layout.css';
 	import { dev } from '$app/env';
-	import { injectAnalytics } from '@vercel/analytics/sveltekit';
+	import { injectAnalytics } from '$lib/analytics';
 	import { ModeWatcher } from 'mode-watcher';
 	import { ChatWidget } from '@chat-aide/sveltekit';
 	import SiteHeader from '$lib/components/site/SiteHeader.svelte';
