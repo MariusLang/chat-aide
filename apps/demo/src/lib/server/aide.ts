@@ -3,8 +3,8 @@
  * limit and budgets are off (one Playwright worker sends many turns from one address), and every
  * outbound `fetch` of the server is recorded for the network audit (acceptance #2).
  */
-import { env } from '$env/dynamic/private';
-import type { Handle } from '@sveltejs/kit';
+import * as env from '$app/env/private';
+import type { Handle } from '@sveltejs/kit/hooks';
 import { aide, fromEnv, type AideHandle } from '@chat-aide/sveltekit/server';
 import { mockModel } from './mock-model';
 

@@ -22,7 +22,9 @@
 	"pnpm": {
 		"overrides": {
 			"cookie@<0.7.0": "^0.7.2",
-			"@vercel/cli-config>zod": "^4.6.7"
+			"@vercel/cli-config>zod": "^4.6.7",
+			"@mapbox/node-pre-gyp>tar": "^8.2.1",
+			"htmlparser2>domutils": "^4.1.2"
 		}
 	}
 }
