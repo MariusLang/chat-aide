@@ -3,8 +3,8 @@ import { defineConfig, devices } from '@playwright/test';
 /**
  * Browser suite (spec §9): chromium only, against the production builds served by adapter-node
  * with the mock model. `demo` is the shadcn-initialised reference site; `plain-host` is a fresh
- * SvelteKit app without Tailwind or shadcn-svelte (apps/demo-plain-host); `kit3` is a SvelteKit 3
- * site (apps/demo-kit3).
+ * SvelteKit app without Tailwind or shadcn-svelte (apps/demo-plain-host); `kit3` is a
+ * prerendered site with the headless widget (apps/demo-kit3).
  */
 const DEMO = 'http://localhost:4173';
 const PLAIN_HOST = 'http://localhost:4174';

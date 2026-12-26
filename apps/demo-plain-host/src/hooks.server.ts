@@ -1,5 +1,5 @@
-import { env } from '$env/dynamic/private';
-import type { Handle } from '@sveltejs/kit';
+import * as env from '$app/env/private';
+import type { Handle } from '@sveltejs/kit/hooks';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { aide, fromEnv, type AideHandle } from '@chat-aide/sveltekit/server';
 
