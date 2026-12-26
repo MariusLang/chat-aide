@@ -422,13 +422,28 @@ puts in it is whatever the developer's function returns.
   outputTokens`.
 - **Budgets**, enforced in the handler through the `Store`: per visitor per window
   (`rateLimit.requests`, `rateLimit.windowSeconds`, default 20 per 600 s), per visitor per
-  day (`budget.tokensPerDay`, default 200 000), and **for the whole site per day**
-  (`budget.siteTokensPerDay`, default 5 000 000). The site-wide budget is the one that bounds the developer's
+  day (`budget.tokensPerDay`, default 200 000), **for the whole site per day**
+  (`budget.siteTokensPerDay`, default 5 000 000), and for the whole site per UTC calendar month
+  in tokens (`budget.siteTokensPerMonth`, default off) or in USD (`budget.siteCostPerMonth`,
+  default off). The site-wide budgets are what bound the developer's
   bill: a per-visitor key is an address, and addresses are cheap to rotate. Refused with
-  `429 rate_limited` / `429 budget_exhausted` and a sentence the widget shows.
-- Token budgets are charged after a turn, when the provider has reported its usage, and
-  checked before the next one. A single turn can therefore overshoot a budget by at most its
-  own cost (bounded by the input limits and `maxOutputTokens × maxSteps`); the docs say so.
+  `429 rate_limited` / `429 budget_exhausted` and a sentence the widget shows, which names no
+  window.
+- **Cost** needs `budget.price` in USD per 1M tokens (`input`, `output`, optional `cacheRead`,
+  default `input`, and `cacheWrite`, default 1.25 × `input`); the developer keeps it in line with
+  the configured model. A turn holds an estimate beside its tokens and settles on the real cost.
+  The counter holds whole micro-dollars, so `incr` only ever gets integers.
+- A monthly budget needs a persistent `store`: the in-memory one starts at zero on every restart.
+  Month counters (`aide:tok:site:<yyyy-mm>`, `aide:cost:site:<yyyy-mm>`) have a TTL of 31 days
+  plus a minute.
+- **`admit({ sessionId, route })`**, optional, lets the application refuse a message from its own
+  accounting. It runs for each valid message, after the budget check and before `onMessage`, the
+  reservation and the provider. Anything but `'ok'` is refused `429 budget_exhausted` and reaches
+  `onRefused`; a throw goes to `onError` and refuses too.
+- A turn holds its estimate on every budget before the model is called, never more than a
+  budget has left, is stopped between steps once it has used what it holds, and settles on the
+  usage the provider reported. A budget is therefore overshot by less than one step for each
+  turn that uses up what it holds; the docs say so.
 - **`Store`** is the one interface for every piece of shared state, defined here and nowhere
   else:
 
@@ -734,11 +749,19 @@ type AideConfig = {
   pageContext?: 'server' | 'dom' | 'auto';  // 'auto'
   limits?: Partial<Limits>;                  // defaults in §3.5; any subset
   limitCeilings?: Partial<Limits>;           // raises the typo guard of §3.5 deliberately
-  rateLimit?: { requests?: number; windowSeconds?: number; warmups?: number } | false;  // 20 per 600 s; 60 warm-ups  budget?: { tokensPerDay?: number | false; siteTokensPerDay?: number | false } | false;  // 200 000 / 5 000 000
+  rateLimit?: { requests?: number; windowSeconds?: number; warmups?: number } | false;  // 20 per 600 s; 60 warm-ups
+  budget?: {
+    tokensPerDay?: number | false;           // 200 000
+    siteTokensPerDay?: number | false;       // 5 000 000
+    siteTokensPerMonth?: number | false;     // off
+    siteCostPerMonth?: number | false;       // off; USD, requires `price`
+    price?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };  // USD per 1M tokens
+  } | false;
   store?: Store;                             // in-memory; requires `salt` when set
   salt?: string;                             // HMAC salt for client keys, shared across instances
   allowedOrigins?: string[];
   authorize?: (event: RequestEvent) => boolean | Response | Promise<boolean | Response>;
+  admit?: (event: { sessionId: string; route: string }) => 'ok' | 'budget_exhausted' | Promise<'ok' | 'budget_exhausted'>;
   clientKey?: (event: RequestEvent) => string;
   caching?: boolean;                         // true
   onMessage?; onResponse?; onRefused?; onError?;
@@ -839,7 +862,7 @@ rate limit as the `POST`, since it can start a crawl.
     `siteTokensPerDay` is spent.
 24. With a telemetry integration registered globally by the host app, a full chat turn
     records nothing through it.
-25. Every limit, the rate limit and both budgets take a developer's value in place of the
+25. Every limit, the rate limit and each budget take a developer's value in place of the
     default; a value above a ceiling is refused, and accepted once `limitCeilings` raises it.
 26. A same-site route that redirects to another host, or through more than 3 same-site hops,
     is read as unreadable, and the fetch spy records no request past the site's origin.
@@ -847,6 +870,9 @@ rate limit as the `POST`, since it can start a crawl.
     renders each missing route at most once a minute.
 28. A page returned by `pages.source` is absent from `/llms.txt`, `/llms-full.txt` and its
     `<route>.md`, and present in all three once `llms.serveSource` is `true`.
+29. A spent `siteTokensPerMonth` or `siteCostPerMonth` refuses with `budget_exhausted` until the
+    next UTC month, also with both daily budgets off; an `admit` that answers
+    `budget_exhausted` or throws refuses the message before any model call.
 
 ## 9. Tests
 
@@ -857,8 +883,8 @@ rate limit as the `POST`, since it can start a crawl.
   (`credentials: 'omit'`, no header but `accept` and the marker); the internal marker's
   bypass of the hook; the forged-`Host` read; query and side-effect link exclusion; the
   landmark-only `<header>` rule; prompt order and prefix stability; windowing; schema
-  refusals, `store` without `salt` included; origin check; rate limit and both budgets with
-  a fake clock; `waitUntil` handoff; provider factories; the no-gateway assertion; the
+  refusals, `store` without `salt` included; origin check; rate limit, the daily and monthly
+  budgets and `admit` with a fake clock; `waitUntil` handoff; provider factories; the no-gateway assertion; the
   telemetry opt-out with a registered integration; limit overrides and `limitCeilings`;
   markdown-to-nodes over a hostile corpus (images, reference images, external links under
   both `answerLinks` values); the route rule over the refused set of acceptance #7; redirect

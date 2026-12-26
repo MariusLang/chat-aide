@@ -5,7 +5,7 @@ export const REFUSAL_MESSAGES: Record<ErrorCode, string> = {
 	invalid_request: 'The request was not valid.',
 	origin_refused: 'This chat only answers requests from its own site.',
 	rate_limited: 'Too many messages in a short time. Please wait a few minutes and try again.',
-	budget_exhausted: 'The chat has reached its usage limit for today. Please try again tomorrow.',
+	budget_exhausted: 'The chat has reached its usage limit. Please try again later.',
 	unauthorized: 'You are not allowed to use this chat.',
 	provider_error: 'The assistant could not answer just now. Please try again.',
 	method_not_allowed: 'This method is not allowed.'

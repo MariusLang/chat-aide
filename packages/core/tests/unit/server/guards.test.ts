@@ -4,9 +4,10 @@ import { addressKey, checkOrigin, clientId, createGuards } from '../../../src/se
 import type { ResolvedConfig } from '../../../src/shared/types';
 
 type Cfg = Pick<ResolvedConfig, 'rateLimit' | 'budget'>;
+const MONTHLY_OFF = { siteTokensPerMonth: false, siteCostPerMonth: false } as const;
 const defaults: Cfg = {
 	rateLimit: { requests: 20, windowSeconds: 600, warmups: 60 },
-	budget: { tokensPerDay: 200_000, siteTokensPerDay: 5_000_000 }
+	budget: { ...MONTHLY_OFF, tokensPerDay: 200_000, siteTokensPerDay: 5_000_000 }
 };
 
 function clock(start = Date.UTC(2026, 8, 26, 12, 0, 0)) {
@@ -100,7 +101,7 @@ describe('budgets', () => {
 	});
 
 	it('honours custom values', async () => {
-		const { g } = setup({ ...defaults, budget: { tokensPerDay: 10, siteTokensPerDay: 25 } });
+		const { g } = setup({ ...defaults, budget: { ...MONTHLY_OFF, tokensPerDay: 10, siteTokensPerDay: 25 } });
 		await g.charge('a', 10);
 		expect(await g.budgetOk('a')).toBe('visitor');
 		await g.charge('b', 15);
@@ -115,13 +116,13 @@ describe('budgets', () => {
 	});
 
 	it('each budget can be disabled alone', async () => {
-		const v = setup({ ...defaults, budget: { tokensPerDay: false, siteTokensPerDay: 100 } });
+		const v = setup({ ...defaults, budget: { ...MONTHLY_OFF, tokensPerDay: false, siteTokensPerDay: 100 } });
 		await v.g.charge('a', 99);
 		expect(await v.g.budgetOk('a')).toBe('ok');
 		await v.g.charge('a', 1);
 		expect(await v.g.budgetOk('a')).toBe('site');
 
-		const s = setup({ ...defaults, budget: { tokensPerDay: 100, siteTokensPerDay: false } });
+		const s = setup({ ...defaults, budget: { ...MONTHLY_OFF, tokensPerDay: 100, siteTokensPerDay: false } });
 		for (let i = 0; i < 100; i++) await s.g.charge(`id${i}`, 99);
 		expect(await s.g.budgetOk('new')).toBe('ok');
 		await s.g.charge('a', 100);
@@ -225,7 +226,7 @@ describe('budget reservations', () => {
 	});
 
 	it('holds the whole budget for a turn estimated above it', async () => {
-		const { g, store } = setup({ ...defaults, budget: { tokensPerDay: 10_000, siteTokensPerDay: 5_000_000 } });
+		const { g, store } = setup({ ...defaults, budget: { ...MONTHLY_OFF, tokensPerDay: 10_000, siteTokensPerDay: 5_000_000 } });
 		expect(held(await g.reserve('a', 250_000)).tokens).toBe(10_000);
 		expect(await g.reserve('a', 250_000)).toBe('visitor');
 		expect(await store.get(VISITOR)).toBe('10000');
@@ -259,7 +260,7 @@ describe('budget reservations', () => {
 	});
 
 	it('the site budget cuts and refuses as "site", and gives the visitor budget back', async () => {
-		const { g, store } = setup({ ...defaults, budget: { tokensPerDay: 80, siteTokensPerDay: 100 } });
+		const { g, store } = setup({ ...defaults, budget: { ...MONTHLY_OFF, tokensPerDay: 80, siteTokensPerDay: 100 } });
 		expect(held(await g.reserve('a', 60)).tokens).toBe(60);
 		expect(held(await g.reserve('b', 60)).tokens).toBe(40);
 		expect(await g.reserve('c', 60)).toBe('site');
@@ -270,7 +271,7 @@ describe('budget reservations', () => {
 	});
 
 	it('a visitor out of budget does not touch the site counter', async () => {
-		const { g, store } = setup({ ...defaults, budget: { tokensPerDay: 10, siteTokensPerDay: 100 } });
+		const { g, store } = setup({ ...defaults, budget: { ...MONTHLY_OFF, tokensPerDay: 10, siteTokensPerDay: 100 } });
 		await g.charge('a', 10);
 		const seen: number[] = [];
 		const incr = store.incr;
@@ -283,13 +284,13 @@ describe('budget reservations', () => {
 	});
 
 	it('each budget holds alone', async () => {
-		const site = setup({ ...defaults, budget: { tokensPerDay: false, siteTokensPerDay: 100 } });
+		const site = setup({ ...defaults, budget: { ...MONTHLY_OFF, tokensPerDay: false, siteTokensPerDay: 100 } });
 		expect(held(await site.g.reserve('a', 60)).tokens).toBe(60);
 		expect(held(await site.g.reserve('b', 60)).tokens).toBe(40);
 		expect(await site.g.reserve('c', 60)).toBe('site');
 		expect(await site.store.get(VISITOR)).toBeNull();
 
-		const visitor = setup({ ...defaults, budget: { tokensPerDay: 100, siteTokensPerDay: false } });
+		const visitor = setup({ ...defaults, budget: { ...MONTHLY_OFF, tokensPerDay: 100, siteTokensPerDay: false } });
 		expect(held(await visitor.g.reserve('a', 60)).tokens).toBe(60);
 		expect(held(await visitor.g.reserve('b', 60)).tokens).toBe(60);
 		expect(held(await visitor.g.reserve('a', 60)).tokens).toBe(40);
@@ -309,7 +310,7 @@ describe('budget reservations', () => {
 				return n;
 			}
 		};
-		const g = createGuards({ ...defaults, budget: { tokensPerDay: 100_000, siteTokensPerDay: 250_000 } }, store, c.now);
+		const g = createGuards({ ...defaults, budget: { ...MONTHLY_OFF, tokensPerDay: 100_000, siteTokensPerDay: 250_000 } }, store, c.now);
 		const results = await Promise.all(
 			Array.from({ length: 60 }, (_, i) => g.reserve(`visitor${i % 6}`, 30_000))
 		);
@@ -338,9 +339,176 @@ describe('budget reservations', () => {
 		await r.settle(1e9);
 		expect(await store.get(SITE)).toBeNull();
 
-		const off = setup({ ...defaults, budget: { tokensPerDay: false, siteTokensPerDay: false } });
+		const off = setup({ ...defaults, budget: { ...MONTHLY_OFF, tokensPerDay: false, siteTokensPerDay: false } });
 		expect(held(await off.g.reserve('a', 1e9)).tokens).toBe(Infinity);
 		expect(await off.store.get(SITE)).toBeNull();
+	});
+});
+
+describe('monthly budgets', () => {
+	const MONTH_TOKENS = 'aide:tok:site:2026-09';
+	const MONTH_COST = 'aide:cost:site:2026-09';
+	const SITE_DAY = 'aide:tok:site:2026-09-26';
+	const VISITOR = 'aide:tok:a:2026-09-26';
+	const DAILY_OFF = { tokensPerDay: false, siteTokensPerDay: false } as const;
+
+	type Budget = Exclude<Cfg['budget'], false>;
+	function monthly(over: Partial<Budget>, start?: number) {
+		const c = clock(start);
+		const store = memoryStore({ now: c.now });
+		const budget: Budget = { tokensPerDay: 1_000, siteTokensPerDay: 10_000, ...MONTHLY_OFF, ...over };
+		return { c, store, g: createGuards({ ...defaults, budget }, store, c.now) };
+	}
+
+	function held(r: Awaited<ReturnType<ReturnType<typeof setup>['g']['reserve']>>) {
+		if (typeof r === 'string') throw new Error(`refused: ${r}`);
+		return r;
+	}
+
+	it('uses UTC month keys, and counts cost in micro-dollars', async () => {
+		const { g, store } = monthly({ siteTokensPerMonth: 500, siteCostPerMonth: 0.5 });
+		await g.charge('a', 100, 250);
+		expect(await store.get(MONTH_TOKENS)).toBe('100');
+		expect(await store.get(MONTH_COST)).toBe('250');
+		await g.charge('a', 0, 499_750);
+		expect(await g.budgetOk('a')).toBe('site');
+	});
+
+	it('budgetOk answers "site" for a spent month and only reads', async () => {
+		const { g, store } = monthly({ siteTokensPerMonth: 100, siteCostPerMonth: 1 });
+		expect(await g.budgetOk('a')).toBe('ok');
+		expect(await store.get(MONTH_TOKENS)).toBeNull();
+		expect(await store.get(MONTH_COST)).toBeNull();
+		await g.charge('a', 100);
+		expect(await g.budgetOk('a')).toBe('site');
+	});
+
+	it('keeps the month counters over a day change and resets them in the next month', async () => {
+		const { c, g } = monthly({ ...DAILY_OFF, siteTokensPerMonth: 100 });
+		await g.charge('a', 100);
+		c.advance(2 * 86_400_000); // 2026-09-28
+		expect(await g.budgetOk('a')).toBe('site');
+		c.advance(3 * 86_400_000); // 2026-10-01
+		expect(await g.budgetOk('a')).toBe('ok');
+	});
+
+	it('still counts on the 31st what was first charged on the 1st', async () => {
+		const { c, g } = monthly(
+			{ ...DAILY_OFF, siteTokensPerMonth: 100, siteCostPerMonth: 1 },
+			Date.UTC(2026, 9, 1)
+		);
+		await g.charge('a', 100);
+		c.advance(31 * 86_400_000 - 1); // the last millisecond of October
+		expect(await g.budgetOk('a')).toBe('site');
+		c.advance(1);
+		expect(await g.budgetOk('a')).toBe('ok');
+	});
+
+	it('cuts on the month budget and gives the difference back to the day counters', async () => {
+		const { g, store } = monthly({ siteTokensPerMonth: 40 });
+		expect(held(await g.reserve('a', 60)).tokens).toBe(40);
+		expect(await store.get(VISITOR)).toBe('40');
+		expect(await store.get(SITE_DAY)).toBe('40');
+		expect(await store.get(MONTH_TOKENS)).toBe('40');
+		expect(await g.reserve('a', 60)).toBe('site');
+		expect(await store.get(VISITOR)).toBe('40');
+		expect(await store.get(SITE_DAY)).toBe('40');
+		expect(await store.get(MONTH_TOKENS)).toBe('40');
+	});
+
+	it('cuts the held cost alone on the cost budget, and gives everything back when it refuses', async () => {
+		const { g, store } = monthly({ siteTokensPerMonth: 5_000, siteCostPerMonth: 0.0001 });
+		const first = held(await g.reserve('a', 60, 70));
+		expect([first.tokens, first.cost]).toEqual([60, 70]);
+		const second = held(await g.reserve('a', 60, 70));
+		expect([second.tokens, second.cost]).toEqual([60, 30]);
+		expect(await g.reserve('a', 60, 70)).toBe('site');
+		for (const key of [VISITOR, SITE_DAY, MONTH_TOKENS]) expect(await store.get(key)).toBe('120');
+		expect(await store.get(MONTH_COST)).toBe('100');
+	});
+
+	it('reserves with only a monthly budget on', async () => {
+		const tokens = monthly({ ...DAILY_OFF, siteTokensPerMonth: 100 });
+		const t = held(await tokens.g.reserve('a', 60, 10));
+		expect([t.tokens, t.cost]).toEqual([60, Infinity]);
+		await t.settle(5, 10);
+		expect(await tokens.store.get(MONTH_TOKENS)).toBe('5');
+		expect(await tokens.store.get(MONTH_COST)).toBeNull();
+
+		const cost = monthly({ ...DAILY_OFF, siteCostPerMonth: 1 });
+		const r = held(await cost.g.reserve('a', 60, 10));
+		expect([r.tokens, r.cost]).toEqual([Infinity, 10]);
+		await r.settle(60, 4);
+		expect(await cost.store.get(MONTH_COST)).toBe('4');
+		expect(await cost.store.get(MONTH_TOKENS)).toBeNull();
+	});
+
+	it('settles in the month it reserved, across the end of the month', async () => {
+		const { c, g, store } = monthly(
+			{ siteTokensPerMonth: 1_000, siteCostPerMonth: 1 },
+			Date.UTC(2026, 8, 30, 23, 59, 59)
+		);
+		const r = held(await g.reserve('a', 300, 400));
+		c.advance(2_000);
+		await r.settle(20, 30);
+		expect(await store.get(MONTH_TOKENS)).toBe('20');
+		expect(await store.get(MONTH_COST)).toBe('30');
+		expect(await store.get('aide:tok:site:2026-10')).toBeNull();
+		expect(await store.get('aide:cost:site:2026-10')).toBeNull();
+	});
+
+	it('never holds more than the month or cost budget when turns start together', async () => {
+		const c = clock();
+		const inner = memoryStore({ now: c.now });
+		const store: typeof inner = {
+			...inner,
+			async incr(key, by, ttl) {
+				const n = await inner.incr(key, by, ttl);
+				await new Promise((r) => setTimeout(r, Math.random() * 5));
+				return n;
+			}
+		};
+		const budget = {
+			tokensPerDay: false,
+			siteTokensPerDay: 1_000_000,
+			siteTokensPerMonth: 250_000,
+			siteCostPerMonth: 0.4
+		} as const;
+		const g = createGuards({ ...defaults, budget }, store, c.now);
+		const results = await Promise.all(Array.from({ length: 40 }, () => g.reserve('a', 30_000, 60_000)));
+		const reservations = results.filter((r) => typeof r !== 'string');
+		const tokens = reservations.reduce((sum, r) => sum + r.tokens, 0);
+		const cost = reservations.reduce((sum, r) => sum + r.cost, 0);
+		expect(tokens).toBeGreaterThan(0);
+		expect(tokens).toBeLessThanOrEqual(250_000);
+		expect(cost).toBeLessThanOrEqual(400_000);
+		expect(Number(await inner.get(MONTH_TOKENS))).toBe(tokens);
+		expect(Number(await inner.get(SITE_DAY))).toBe(tokens);
+		expect(Number(await inner.get(MONTH_COST))).toBe(cost);
+	});
+
+	it('only ever passes whole numbers to incr', async () => {
+		const { g, store } = monthly({ siteTokensPerMonth: 1_000, siteCostPerMonth: 0.0000153 });
+		const amounts: number[] = [];
+		const incr = store.incr;
+		store.incr = async (key, by, ttl) => {
+			amounts.push(by);
+			return incr(key, by, ttl);
+		};
+		await g.charge('a', 1.5, 0.1 + 0.2);
+		const r = held(await g.reserve('a', 10.2, 100.7));
+		await r.settle(3.3, 2.0000000001);
+		await g.reserve('a', 5_000, 5_000);
+		expect(amounts.length).toBeGreaterThan(0);
+		for (const n of amounts) expect(Number.isInteger(n)).toBe(true);
+	});
+
+	it('does not let floating-point noise add a micro-dollar', async () => {
+		const { g, store } = monthly({ siteCostPerMonth: 1 });
+		await g.charge('a', 1, 15.000000000000002);
+		expect(await store.get(MONTH_COST)).toBe('15');
+		await g.charge('a', 1, 15.2);
+		expect(await store.get(MONTH_COST)).toBe('31');
 	});
 });
 

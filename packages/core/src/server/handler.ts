@@ -24,6 +24,7 @@ import type {
 	PageEntry,
 	PromptContext,
 	ResolvedConfig,
+	TokenPrice,
 	Usage,
 	WarmupResponse
 } from '../shared/types.js';
@@ -33,8 +34,8 @@ import { visitorRoute } from '../site/route.js';
 import { createSiteMap, type SiteMap } from '../site/site-map.js';
 import { createTransport, type FetchLike, type Transport } from '../site/transport.js';
 import { fireAndForget, resolveWaitUntil, runCallback, VERCEL_CONTEXT, type WaitUntil } from './background.js';
-import { estimateTurn } from './estimate.js';
-import { checkOrigin, clientId, createGuards } from './guards.js';
+import { estimateCost, estimateTurn, usageCost, wholeUp } from './estimate.js';
+import { checkOrigin, clientId, createGuards, type Reservation } from './guards.js';
 import { buildPrompt } from './prompt.js';
 import { findProvider, loadProvider, type Importer, type LoadedProvider, type ProviderRow } from './providers.js';
 import { createReadPageTool } from './read-page-tool.js';
@@ -265,21 +266,42 @@ function pickUsage(u: LanguageModelUsage | undefined): Usage {
 	};
 }
 
-/**
- * The tokens a budget counts for one step. A step whose provider reported no usage at all is
- * counted at `fallback` (the turn's estimate per step), so a silent provider cannot run for free.
- */
-function stepTokens(usage: LanguageModelUsage | undefined, fallback: number): number {
-	if (usage?.inputTokens === undefined && usage?.outputTokens === undefined) return fallback;
-	return (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+/** What the budgets count: tokens, and their cost in micro-dollars. */
+interface Spend {
+	tokens: number;
+	cost: number;
 }
 
 /**
- * Stops a turn before its next step once its finished steps have used the tokens held for it.
- * The step that passes them has run by then, so a turn overshoots by less than one step.
+ * What the budgets count for one step. A step whose provider reported no usage at all is counted
+ * at `fallback` (the turn's estimate per step), so a silent provider cannot run for free.
  */
-function hasSpent(held: number, fallback: number): StopCondition<ToolSet> {
-	return ({ steps }) => steps.reduce((sum, step) => sum + stepTokens(step.usage, fallback), 0) >= held;
+function stepSpend(
+	usage: LanguageModelUsage | undefined,
+	fallback: Spend,
+	price: Required<TokenPrice> | undefined
+): Spend {
+	if (usage?.inputTokens === undefined && usage?.outputTokens === undefined) return fallback;
+	return {
+		tokens: (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0),
+		cost: price ? usageCost(usage, price) : 0
+	};
+}
+
+const addSpend = (a: Spend, b: Spend): Spend => ({ tokens: a.tokens + b.tokens, cost: a.cost + b.cost });
+
+/**
+ * Stops a turn before its next step once its finished steps have used the tokens or the cost held
+ * for it. The step that passes them has run by then, so a turn overshoots by less than one step.
+ */
+function hasSpent(
+	held: Pick<Reservation, 'tokens' | 'cost'>,
+	spendOf: (usage: LanguageModelUsage | undefined) => Spend
+): StopCondition<ToolSet> {
+	return ({ steps }) => {
+		const spent = steps.reduce((sum, step) => addSpend(sum, spendOf(step.usage)), { tokens: 0, cost: 0 });
+		return spent.tokens >= held.tokens || wholeUp(spent.cost) >= held.cost;
+	};
 }
 
 /** Platforms that announce themselves on the request, not through the environment. */
@@ -467,6 +489,17 @@ export function createChatHandler<E extends AideEvent = AideEvent>(
 
 		const budget = await guards.budgetOk(id);
 		if (budget !== 'ok') return refuse('budget_exhausted', waitUntil, sessionId);
+		if (config.admit) {
+			// Fail closed, like `authorize`: a check that cannot answer spends nothing.
+			let verdict: unknown;
+			try {
+				verdict = await config.admit({ sessionId, route });
+			} catch (error) {
+				onErrorFor(sessionId, waitUntil)(error);
+				verdict = 'budget_exhausted';
+			}
+			if (verdict !== 'ok') return refuse('budget_exhausted', waitUntil, sessionId);
+		}
 
 		const model = await loaded; // a missing adapter throws here, for the developer to see
 
@@ -517,17 +550,21 @@ export function createChatHandler<E extends AideEvent = AideEvent>(
 		// Held before the call, so turns started together cannot all pass one budget check.
 		// Only what is sent is estimated: `prompt.prefixText` repeats the first instruction.
 		const estimate = estimateTurn({ instructions: prompt.instructions, messages: prompt.messages }, limits);
-		const reservation = await guards.reserve(id, estimate);
+		const price = config.budget === false ? undefined : config.budget.price;
+		const cost = price ? estimateCost(estimate, limits, price) : 0;
+		const reservation = await guards.reserve(id, estimate, cost);
 		if (typeof reservation === 'string') return refuse('budget_exhausted', waitUntil, sessionId);
-		const perStep = Math.ceil(estimate / Math.max(1, limits.maxSteps));
+		const steps = Math.max(1, limits.maxSteps);
+		const perStep: Spend = { tokens: Math.ceil(estimate / steps), cost: cost / steps };
+		const spendOf = (usage: LanguageModelUsage | undefined) => stepSpend(usage, perStep, price);
 
-		let spent = 0;
+		let spent: Spend = { tokens: 0, cost: 0 };
 		const result = streamText({
 			model: model.model,
 			instructions: prompt.instructions,
 			messages: prompt.messages,
 			tools,
-			stopWhen: [isStepCount(limits.maxSteps), hasSpent(reservation.tokens, perStep)],
+			stopWhen: [isStepCount(limits.maxSteps), hasSpent(reservation, spendOf)],
 			maxOutputTokens: limits.maxOutputTokens,
 			telemetry: { isEnabled: false },
 			onError: ({ error }) => reportError(error),
@@ -541,7 +578,7 @@ export function createChatHandler<E extends AideEvent = AideEvent>(
 							'Check that the endpoint sends usage in streamed responses.'
 					);
 				}
-				spent += stepTokens(step.usage, perStep);
+				spent = addSpend(spent, spendOf(step.usage));
 			},
 			onEnd: (e) => {
 				runCallback(
@@ -568,7 +605,7 @@ export function createChatHandler<E extends AideEvent = AideEvent>(
 		// Run the turn to its end even when the visitor disconnects, so usage is charged.
 		const consumed = Promise.resolve(result.consumeStream())
 			.catch(() => {})
-			.then(() => reservation.settle(spent))
+			.then(() => reservation.settle(spent.tokens, spent.cost))
 			.catch((error: unknown) => reportError(error));
 		waitUntil(consumed);
 

@@ -60,6 +60,26 @@ Behaviour worth knowing:
 - The window is a `dialog` with a focus trap, `Escape` closes it, the transcript is `aria-live`,
   reduced motion is honoured, it is full screen under 480 px.
 
+## Strings
+
+`strings` replaces only what you pass. `errors` is keyed by error code, and an entry you pass is
+shown in place of the sentence the server sends. Spreading the defaults keeps the object complete
+for TypeScript:
+
+```svelte
+<script>
+	import { ChatWidget, DEFAULT_STRINGS } from '@chat-aide/sveltekit';
+	const strings = {
+		errors: {
+			...DEFAULT_STRINGS.errors,
+			budget_exhausted: 'The chat is closed until next month.'
+		}
+	};
+</script>
+
+<ChatWidget {strings} />
+```
+
 ## shadcn theme (default)
 
 Every colour reads the host's shadcn-svelte variables (`--background`, `--foreground`, `--card`,

@@ -38,7 +38,12 @@ export type Limits = Record<LimitName, number>;
 export const LIMIT_NAMES = Object.keys(LIMIT_DEFAULTS) as LimitName[];
 
 export const RATE_LIMIT_DEFAULTS = { requests: 20, windowSeconds: 600, warmups: 60 } as const;
-export const BUDGET_DEFAULTS = { tokensPerDay: 200_000, siteTokensPerDay: 5_000_000 } as const;
+export const BUDGET_DEFAULTS = {
+	tokensPerDay: 200_000,
+	siteTokensPerDay: 5_000_000,
+	siteTokensPerMonth: false,
+	siteCostPerMonth: false
+} as const;
 export const CACHE_DEFAULTS = { ttlSeconds: 3600, missSeconds: 60 } as const;
 export const MAX_REDIRECTS = 3;
 export const MAX_ROUTE_LENGTH = 512;

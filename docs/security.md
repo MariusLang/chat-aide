@@ -15,7 +15,8 @@ except the few one-time setup warnings listed in [Deployment](deployment.md#warn
 | `Sec-Fetch-Site: same-origin`, or `Origin` equal to `origin` or listed in `allowedOrigins` (`same-site` is not enough; without `origin` only `Sec-Fetch-Site: same-origin` passes; never compared with `Host`) | `403 origin_refused` |
 | `authorize(event)` returning `false` (or throwing) | `403 unauthorized`; a returned `Response` is sent as is |
 | rate limit per visitor (`rateLimit.requests` per `windowSeconds` for messages; `rateLimit.warmups` for `GET` warm-ups and the `llms` paths, which can start the crawl) | `429 rate_limited` |
-| per-visitor or site-wide daily token budget | `429 budget_exhausted` |
+| a spent budget: tokens per visitor or site per day, tokens or cost for the site per month | `429 budget_exhausted` |
+| `admit(event)` answering anything but `'ok'` (or throwing) | `429 budget_exhausted` |
 | body: shape, message count, characters per message, parts per message, route, DOM text size, a byte cap on the whole body | `400 invalid_request` with the failing path only |
 | methods other than `GET`/`POST` | `405 method_not_allowed` |
 
@@ -24,13 +25,16 @@ except the few one-time setup warnings listed in [Deployment](deployment.md#warn
 The origin check stops *other web pages* from spending your key through a visitor's browser. It
 does **not** stop a script: a non-browser client sends whatever headers it likes, so the endpoint
 is callable by anyone who can reach your site. What bounds that is the rate limit and the
-budgets, above all `budget.siteTokensPerDay`, together with the single read-only tool and the
-site-scoped system prompt. Set `siteTokensPerDay` to what you are willing to pay per day, and add
-`authorize` if the chat should only serve signed-in or consenting visitors.
+budgets, above all the site-wide ones, together with the single read-only tool and the
+site-scoped system prompt. Set `siteTokensPerDay` to what you are willing to pay per day, and
+`siteTokensPerMonth` or `siteCostPerMonth` to what you are willing to pay per month (with a
+persistent `store`). Add `authorize` if the chat should only serve signed-in or consenting
+visitors, or `admit` to close it from your own accounting
+([`admit`](configuration.md#admit)).
 
 Requests sent in parallel do not get around the budgets. Each turn holds its estimated tokens
-before the model is called, never more than a budget has left, and is stopped between steps once
-it has used them ([Budgets and their overshoot](configuration.md#budgets-and-their-overshoot)).
+(and cost) before the model is called, never more than a budget has left, and is stopped between
+steps once it has used them ([Budgets and their overshoot](configuration.md#budgets-and-their-overshoot)).
 
 ### Behind a proxy
 

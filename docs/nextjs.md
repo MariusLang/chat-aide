@@ -150,7 +150,7 @@ most proxies set. A client-sent `x-real-ip` never wins over the hop a proxy appe
 proxies (a CDN in front of your own), the last hop is the CDN's address: pass the header your
 outer proxy sets instead. Without a proxy those headers are the client's to forge: pass your own with
 `createAide(config, { clientAddress: (request) => … })`, or set `config.clientKey`. The site-wide
-budget bounds your bill either way ([Security](security.md#it-is-callable-by-scripts)).
+budgets bound your bill either way ([Security](security.md#it-is-callable-by-scripts)).
 
 ## Background work
 

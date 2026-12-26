@@ -899,6 +899,144 @@ describe('createChatHandler: token budgets', () => {
 	});
 });
 
+describe('createChatHandler: monthly and cost budgets', () => {
+	const SALT = 'budget-test-salt';
+	const NOW = Date.UTC(2026, 8, 26, 12, 0, 0);
+
+	function costSetup(opts: SetupOptions) {
+		const store = memoryStore({ now: () => NOW });
+		const s = setup({ ...opts, now: () => NOW, config: { store, salt: SALT, ...opts.config } });
+		const monthTokens = async () => Number(await store.get('aide:tok:site:2026-09'));
+		const monthCost = async () => Number(await store.get('aide:cost:site:2026-09'));
+		return { ...s, monthTokens, monthCost };
+	}
+
+	async function turn(s: ReturnType<typeof costSetup>) {
+		const res = await s.handler(makeEvent(s.site, { body: chatBody() }));
+		const body = await res.text();
+		await s.settle();
+		return { res, body };
+	}
+
+	it('prices a turn by its cache split', async () => {
+		const usage = {
+			inputTokens: { total: 1_000, noCache: 600, cacheRead: 300, cacheWrite: 100 },
+			outputTokens: { total: 50, text: 50, reasoning: undefined }
+		};
+		const s = costSetup({
+			model: textModel('Answer.', usage as never),
+			config: { budget: { siteCostPerMonth: 100, price: { input: 1, output: 10, cacheRead: 0.1 } } }
+		});
+		expect((await turn(s)).res.status).toBe(200);
+		// 600 x 1 + 300 x 0.1 + 100 x 1.25 + 50 x 10
+		expect(await s.monthCost()).toBe(1_255);
+	});
+
+	it('stops a turn before its next step once it has used the cost held, then refuses', async () => {
+		let n = 0;
+		const model = new MockLanguageModelV4({
+			doStream: async () => ({ stream: convertArrayToReadableStream(toolParts('/about', ++n)) })
+		});
+		// 20 micro-dollars are left and held; every step costs 15.
+		const s = costSetup({ model, config: { budget: { siteCostPerMonth: 0.00002, price: { input: 1, output: 1 } } } });
+		const first = await turn(s);
+		expect(first.res.status).toBe(200);
+		expect(first.body).not.toContain('"type":"error"');
+		expect(model.doStreamCalls).toHaveLength(2);
+		expect(await s.monthCost()).toBe(30);
+
+		const next = await s.handler(makeEvent(s.site, { body: chatBody() }));
+		expect(next.status).toBe(429);
+		expect((await next.json()).error).toBe('budget_exhausted');
+		expect(model.doStreamCalls).toHaveLength(2);
+		expect(s.cb.onRefused).toHaveBeenCalledWith(expect.objectContaining({ code: 'budget_exhausted' }));
+	});
+
+	it('refuses once the month is spent', async () => {
+		const s = costSetup({ config: { budget: { siteTokensPerMonth: 10 } } });
+		expect((await turn(s)).res.status).toBe(200);
+		expect(await s.monthTokens()).toBe(15);
+		const next = await s.handler(makeEvent(s.site, { body: chatBody() }));
+		expect(next.status).toBe(429);
+		expect((await next.json()).error).toBe('budget_exhausted');
+	});
+
+	it('charges a step without usage at the estimated cost', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const silent = {
+			inputTokens: { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+			outputTokens: { total: undefined, text: undefined, reasoning: undefined }
+		};
+		const s = costSetup({
+			model: textModel('Answer.', silent as never),
+			config: {
+				budget: { siteTokensPerMonth: 1_000_000, siteCostPerMonth: 100, price: { input: 2, output: 2 } },
+				limits: { maxSteps: 1 }
+			}
+		});
+		await turn(s);
+		expect(await s.monthTokens()).toBeGreaterThan(0);
+		expect(await s.monthCost()).toBe(2 * (await s.monthTokens()));
+	});
+});
+
+describe('createChatHandler: admit', () => {
+	it.each([
+		['at once', () => 'ok' as const],
+		['later', async () => 'ok' as const]
+	])('answers a turn admitted %s, told the session and the route', async (_, verdict) => {
+		const admit = vi.fn(verdict);
+		const { site, handler, model } = setup({ config: { admit } });
+		const res = await handler(makeEvent(site, { body: chatBody('hi', { route: '/about' }) }));
+		expect(res.status).toBe(200);
+		await res.text();
+		expect(admit).toHaveBeenCalledWith({ sessionId: 'session-1', route: '/about' });
+		expect(model.doStreamCalls).toHaveLength(1);
+	});
+
+	it.each([
+		['at once', () => 'budget_exhausted' as const],
+		['later', async () => 'budget_exhausted' as const]
+	])('refuses a turn %s with 429, before the model and onMessage', async (_, admit) => {
+		const { site, handler, model, cb } = setup({ config: { admit } });
+		const res = await handler(makeEvent(site, { body: chatBody() }));
+		expect(res.status).toBe(429);
+		expect((await res.json()).error).toBe('budget_exhausted');
+		expect(cb.onRefused).toHaveBeenCalledWith(
+			expect.objectContaining({ code: 'budget_exhausted', sessionId: 'session-1' })
+		);
+		expect(cb.onMessage).not.toHaveBeenCalled();
+		expect(model.doStreamCalls).toHaveLength(0);
+	});
+
+	it.each([
+		[
+			'throws',
+			() => {
+				throw new Error('ledger down');
+			}
+		],
+		['rejects', async () => Promise.reject(new Error('ledger down'))]
+	])('refuses a turn when admit %s, and reports the error', async (_, admit) => {
+		const { site, handler, model, cb } = setup({ config: { admit } });
+		const res = await handler(makeEvent(site, { body: chatBody() }));
+		expect(res.status).toBe(429);
+		expect(cb.onError).toHaveBeenCalledWith(expect.objectContaining({ error: new Error('ledger down') }));
+		expect(cb.onRefused).toHaveBeenCalledWith(expect.objectContaining({ code: 'budget_exhausted' }));
+		expect(model.doStreamCalls).toHaveLength(0);
+	});
+
+	it('is not asked about invalid requests or warm-ups', async () => {
+		const admit = vi.fn(() => 'ok' as const);
+		const { site, handler, settle } = setup({ config: { admit } });
+		await handler(makeEvent(site, { body: '{not json' }));
+		await handler(makeEvent(site, { body: chatBody('hi', { route: '//evil.example/x' }) }));
+		await handler(makeEvent(site, { method: 'GET', url: `${ORIGIN}/api/chat?route=/` }));
+		await settle();
+		expect(admit).not.toHaveBeenCalled();
+	});
+});
+
 describe('createChatHandler: provider errors', () => {
 	it('never sends reasoning parts to the client', async () => {
 		const model = new MockLanguageModelV4({

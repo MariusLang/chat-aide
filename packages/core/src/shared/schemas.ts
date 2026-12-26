@@ -11,6 +11,7 @@ import {
 	type Limits
 } from './limits.js';
 import type {
+	AdmitFn,
 	AideConfig,
 	AideRequestMeta,
 	AuthorizeFn,
@@ -44,6 +45,8 @@ const fn = <T>() =>
 
 const nonEmpty = z.string().min(1, { message: 'must be a non-empty string' });
 const positiveInt = z.number().int().positive();
+/** A price in USD per 1M tokens; zero for a model that costs nothing. */
+const price = z.number().nonnegative();
 
 /** `scheme://host[:port]` of an http(s) URL with no path, query, hash or credentials; else null. */
 export function normalizeOrigin(value: string): string | null {
@@ -179,7 +182,17 @@ const configSchema = z
 				z.literal(false),
 				z.strictObject({
 					tokensPerDay: z.union([positiveInt, z.literal(false)]).optional(),
-					siteTokensPerDay: z.union([positiveInt, z.literal(false)]).optional()
+					siteTokensPerDay: z.union([positiveInt, z.literal(false)]).optional(),
+					siteTokensPerMonth: z.union([positiveInt, z.literal(false)]).optional(),
+					siteCostPerMonth: z.union([z.number().positive(), z.literal(false)]).optional(),
+					price: z
+						.strictObject({
+							input: price,
+							output: price,
+							cacheRead: price.optional(),
+							cacheWrite: price.optional()
+						})
+						.optional()
 				})
 			])
 			.optional(),
@@ -187,6 +200,7 @@ const configSchema = z
 		salt: nonEmpty.optional(),
 		allowedOrigins: z.array(origin).optional(),
 		authorize: fn<AuthorizeFn>().optional(),
+		admit: fn<AdmitFn>().optional(),
 		clientKey: fn<ClientKeyFn>().optional(),
 		caching: z.boolean().optional(),
 		suggestions: z
@@ -210,6 +224,21 @@ const configSchema = z
 				path: ['store'],
 				message: 'is required when salt is set; the per-process salt is right for the in-memory store'
 			});
+		if (c.budget) {
+			const { siteCostPerMonth, price } = c.budget;
+			if (typeof siteCostPerMonth === 'number' && price === undefined)
+				ctx.addIssue({
+					code: 'custom',
+					path: ['budget', 'price'],
+					message: 'is required when siteCostPerMonth is set; the library knows no model prices'
+				});
+			if (price !== undefined && siteCostPerMonth === undefined)
+				ctx.addIssue({
+					code: 'custom',
+					path: ['budget', 'siteCostPerMonth'],
+					message: 'is required when price is set; a price alone limits nothing'
+				});
+		}
 		for (const name of LIMIT_NAMES) {
 			const value = c.limits?.[name] ?? LIMIT_DEFAULTS[name];
 			const ceiling = c.limitCeilings?.[name] ?? LIMIT_CEILINGS[name];
@@ -280,12 +309,25 @@ export function resolveConfig(input: unknown): ResolvedConfig {
 				? false
 				: {
 						tokensPerDay: budget?.tokensPerDay ?? BUDGET_DEFAULTS.tokensPerDay,
-						siteTokensPerDay: budget?.siteTokensPerDay ?? BUDGET_DEFAULTS.siteTokensPerDay
+						siteTokensPerDay: budget?.siteTokensPerDay ?? BUDGET_DEFAULTS.siteTokensPerDay,
+						siteTokensPerMonth: budget?.siteTokensPerMonth ?? BUDGET_DEFAULTS.siteTokensPerMonth,
+						siteCostPerMonth: budget?.siteCostPerMonth ?? BUDGET_DEFAULTS.siteCostPerMonth,
+						...(budget?.price
+							? {
+									price: {
+										input: budget.price.input,
+										output: budget.price.output,
+										cacheRead: budget.price.cacheRead ?? budget.price.input,
+										cacheWrite: budget.price.cacheWrite ?? 1.25 * budget.price.input
+									}
+								}
+							: {})
 					},
 		store: c.store,
 		salt: c.salt,
 		allowedOrigins: c.allowedOrigins ?? [],
 		authorize: c.authorize,
+		admit: c.admit,
 		clientKey: c.clientKey,
 		caching: c.caching ?? true,
 		suggestions: c.suggestions,

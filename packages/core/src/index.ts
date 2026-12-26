@@ -20,5 +20,8 @@ export type {
 	MessageEvent,
 	ResponseEvent,
 	RefusedEvent,
-	ErrorEvent
+	ErrorEvent,
+	AdmitEvent,
+	AdmitVerdict,
+	TokenPrice
 } from './shared/types.js';
