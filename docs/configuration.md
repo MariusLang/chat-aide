@@ -31,11 +31,12 @@ Unknown keys are refused.
 | `limits` | see below | any subset |
 | `limitCeilings` | see below | raises a ceiling deliberately |
 | `rateLimit` | `{ requests: 20, windowSeconds: 600, warmups: 60 }` | per visitor, fixed windows; `false` turns it off |
-| `budget` | `{ tokensPerDay: 200_000, siteTokensPerDay: 5_000_000 }` | each field may be `false`; `false` turns both off |
+| `budget` | `{ tokensPerDay: 200_000, siteTokensPerDay: 5_000_000, siteTokensPerMonth: false, siteCostPerMonth: false }` | each limit may be `false`; `false` turns all off. `siteCostPerMonth` needs `price`, see [Budgets](#budgets-and-their-overshoot) |
 | `store` | in-memory | shared state, see [Deployment](deployment.md#shared-store); requires `salt` |
 | `salt` | random per process | HMAC salt for visitor keys; required with `store`, refused without it |
 | `allowedOrigins` | `[]` | extra origins whose `Origin` header the endpoint accepts. The library sends no CORS headers and answers `OPTIONS` with `405`: a widget on another origin also needs your app to answer the preflight and add `access-control-allow-origin` |
 | `authorize` | none | `(event) => boolean \| Response \| Promise<…>`; `false` → `403 unauthorized`, a `Response` is returned as is |
+| `admit` | none | `({ sessionId, route }) => 'ok' \| 'budget_exhausted'`, or a promise of it: your own say on each message, see [`admit`](#admit) |
 | `clientKey` | client address | `(event) => string`, the visitor's rate-limit identity (read [this](deployment.md#behind-a-proxy) first) |
 | `caching` | `true` | provider prompt-cache markers |
 | `onMessage`, `onResponse`, `onRefused`, `onError` | none | callbacks, see below |
@@ -76,8 +77,31 @@ stuck on `400`.
 
 ## Budgets and their overshoot
 
-Budgets count `inputTokens + outputTokens`. Before the model is called, a turn holds an estimate
-of its cost on the visitor's and the site's day counters: `maxSteps` × (the prompt, a page read
+| budget | counts | window | default |
+|---|---|---|---|
+| `tokensPerDay` | tokens, per visitor | UTC day | 200 000 |
+| `siteTokensPerDay` | tokens, whole site | UTC day | 5 000 000 |
+| `siteTokensPerMonth` | tokens, whole site | UTC calendar month | off |
+| `siteCostPerMonth` | USD, whole site | UTC calendar month | off |
+
+The limits apply together: a message is refused with `429 budget_exhausted` when any one of them
+has nothing left. Passing one field keeps the defaults of the others.
+
+```ts
+aide({
+	provider,
+	store,
+	salt: env.AIDE_SALT,
+	budget: { siteTokensPerMonth: 20_000_000 }
+});
+```
+
+**A monthly budget needs a persistent `store`.** The default `memoryStore()` starts at zero on
+every restart or deploy. That hardly matters over a day, but over a month it does
+([Deployment → shared store](deployment.md#shared-store)).
+
+Token budgets count `inputTokens + outputTokens`. Before the model is called, a turn holds an
+estimate of its tokens on each counter that is on: `maxSteps` × (the prompt, a page read
 and `maxOutputTokens`). The estimate uses no tokenizer and errs high: four ASCII characters count
 as one token, and so do two UTF-8 bytes of any other character, which makes a CJK character 1.5
 tokens. The page read counts at the prompt's own tokens per character.
@@ -98,12 +122,73 @@ finished step. So:
 - while turns run, the tokens they hold can refuse a turn the real usage would have let through,
   or stop one a step early.
 
-`budget.siteTokensPerDay` is the number that bounds your bill: a per-visitor key is an address
-(an IPv6 /64), and addresses are cheap to rotate. Day counters are per UTC day.
+The site budgets are what bound your bill: a per-visitor key is an address (an IPv6 /64), and
+addresses are cheap to rotate.
 
 A step for which the provider reports no usage at all is counted at the estimate for one step,
 so an endpoint that streams no usage cannot run outside the budgets. OpenAI-compatible endpoints
 are asked for usage (`includeUsage`); a warning is printed once when a step still comes without it.
+
+### A cost budget
+
+`siteCostPerMonth` is a limit in USD. It needs `price`, the price of your model in USD per
+1M tokens:
+
+```ts
+aide({
+	provider,
+	store,
+	salt: env.AIDE_SALT,
+	budget: {
+		siteCostPerMonth: 25,
+		// Example numbers. Use your model's price list.
+		price: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 }
+	}
+});
+```
+
+`input` and `output` are required. `cacheRead` defaults to `input`, so a cached token is never
+assumed cheaper than you said, and `cacheWrite` defaults to 1.25 × `input`. The library has no
+price list of its own: **keep `price` in line with the model you configure**, and change both
+together. `siteCostPerMonth` without `price` is refused at startup, and so is `price` without
+`siteCostPerMonth` (`siteCostPerMonth: false` keeps the price and switches the limit off).
+
+Before the model is called, a turn holds an estimated cost beside its tokens: the estimated input
+at `price.input` plus `maxOutputTokens` at `price.output`, for `maxSteps` steps. It is stopped
+before its next step once its finished steps have used the tokens or the cost it holds. When it
+ends, both are replaced by the real ones, in the day and month they were held in. A step's real
+cost is its cache reads at `cacheRead`, its cache writes at `cacheWrite`, the rest of its input at
+`input` and its output at `output`. A step with no usage reported costs the estimate for one step.
+The held cost never takes the month's counter past `siteCostPerMonth`, and the overshoot is by
+less than one step, as for tokens. The count is as good as the `price` you give and the usage your
+provider reports; the provider's invoice is what you pay.
+
+## `admit`
+
+`admit` lets your application close the chat from its own accounting: a balance, a plan, a switch
+an operator can flip.
+
+```ts
+aide({
+	provider,
+	// `billing.chatAllowed()` is yours, and caches its answer
+	admit: async () => ((await billing.chatAllowed()) ? 'ok' : 'budget_exhausted')
+});
+```
+
+It receives `{ sessionId, route }` and is called for each message, after the request is validated
+and the budgets are found not to be spent, and before `onMessage` and the model call. Warm-ups and
+invalid requests do not call it. The visitor waits for it, so keep it quick or cache its answer.
+Anything but `'ok'` refuses the message with `429 budget_exhausted`, which reaches `onRefused`. If
+it throws or rejects, the error goes to `onError` and the message is refused the same way.
+`AdmitEvent` and `AdmitVerdict` are exported as types from `@chat-aide/sveltekit/server`.
+
+## The refusal sentence
+
+The default sentence for `budget_exhausted` names no window, since the same code answers a spent
+day, a spent month and a refusal from `admit`: "The chat has reached its usage limit. Please try
+again later." A site that can say more may override `strings.errors.budget_exhausted` in the
+widget ([Theming](theming.md#strings)).
 
 ## The prompt, and when it caches
 

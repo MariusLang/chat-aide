@@ -34,7 +34,12 @@ describe('resolveConfig', () => {
 		expect(c.cache.ttlSeconds).toBe(3600);
 		expect(c.cache.missSeconds).toBe(60);
 		expect(c.rateLimit).toEqual({ requests: 20, windowSeconds: 600, warmups: 60 });
-		expect(c.budget).toEqual({ tokensPerDay: 200_000, siteTokensPerDay: 5_000_000 });
+		expect(c.budget).toEqual({
+			tokensPerDay: 200_000,
+			siteTokensPerDay: 5_000_000,
+			siteTokensPerMonth: false,
+			siteCostPerMonth: false
+		});
 		expect(c.limits).toEqual(LIMIT_DEFAULTS);
 		expect(c.pages).toEqual({ include: [], exclude: [], respectNoindex: true });
 		expect(c.allowedOrigins).toEqual([]);
@@ -46,7 +51,12 @@ describe('resolveConfig', () => {
 	it('keeps a partial rateLimit / budget and fills the rest', () => {
 		const c = resolveConfig({ provider, rateLimit: { requests: 5 }, budget: { siteTokensPerDay: 10 } });
 		expect(c.rateLimit).toEqual({ requests: 5, windowSeconds: 600, warmups: 60 });
-		expect(c.budget).toEqual({ tokensPerDay: 200_000, siteTokensPerDay: 10 });
+		expect(c.budget).toEqual({
+			tokensPerDay: 200_000,
+			siteTokensPerDay: 10,
+			siteTokensPerMonth: false,
+			siteCostPerMonth: false
+		});
 	});
 
 	// 4
@@ -55,7 +65,9 @@ describe('resolveConfig', () => {
 		expect(resolveConfig({ provider, budget: false }).budget).toBe(false);
 		expect(resolveConfig({ provider, budget: { tokensPerDay: false } }).budget).toEqual({
 			tokensPerDay: false,
-			siteTokensPerDay: 5_000_000
+			siteTokensPerDay: 5_000_000,
+			siteTokensPerMonth: false,
+			siteCostPerMonth: false
 		});
 	});
 
@@ -64,6 +76,45 @@ describe('resolveConfig', () => {
 		expect(resolveConfig({ provider, pages: { respectNoindex: true } }).pages.respectNoindex).toBe(true);
 		expect(resolveConfig({ provider, pages: { respectNoindex: false } }).pages.respectNoindex).toBe(false);
 		expect(failure({ provider, pages: { respectNoindex: 'no' } }).path).toBe('pages.respectNoindex');
+	});
+
+	it('requires price with siteCostPerMonth and siteCostPerMonth with price', () => {
+		expect(failure({ provider, budget: { siteCostPerMonth: 10 } }).path).toBe('budget.price');
+		expect(failure({ provider, budget: { price: { input: 1, output: 2 } } }).path).toBe('budget.siteCostPerMonth');
+		const off = resolveConfig({ provider, budget: { siteCostPerMonth: false, price: { input: 1, output: 2 } } });
+		expect(off.budget).toMatchObject({ siteCostPerMonth: false, price: { input: 1, output: 2 } });
+	});
+
+	it('fills the cache prices and accepts a fractional cost', () => {
+		const c = resolveConfig({ provider, budget: { siteCostPerMonth: 0.5, price: { input: 4, output: 20 } } });
+		expect(c.budget).toMatchObject({
+			siteCostPerMonth: 0.5,
+			price: { input: 4, output: 20, cacheRead: 4, cacheWrite: 5 }
+		});
+		const own = { input: 4, output: 20, cacheRead: 0, cacheWrite: 8 };
+		expect(resolveConfig({ provider, budget: { siteCostPerMonth: 1, price: own } }).budget).toMatchObject({ price: own });
+	});
+
+	it('refuses a cost or monthly budget that is not positive, and a negative or unknown price', () => {
+		const price = { input: 1, output: 2 };
+		for (const budget of [
+			{ siteCostPerMonth: 0, price },
+			{ siteCostPerMonth: -1, price },
+			{ siteCostPerMonth: Infinity, price },
+			{ siteCostPerMonth: 1, price: { input: -1, output: 2 } },
+			{ siteCostPerMonth: 1, price: { input: 1 } },
+			{ siteCostPerMonth: 1, price: { ...price, cached: 1 } },
+			{ siteTokensPerMonth: 0 },
+			{ siteTokensPerMonth: 1.5 }
+		]) {
+			expect(failure({ provider, budget }).path).toMatch(/^budget/);
+		}
+	});
+
+	it('takes admit only as a function', () => {
+		const admit = () => 'ok' as const;
+		expect(resolveConfig({ provider, admit }).admit).toBe(admit);
+		expect(failure({ provider, admit: 'ok' }).path).toBe('admit');
 	});
 
 	// 5

@@ -1,4 +1,5 @@
 import type { Limits } from '../shared/limits.js';
+import type { TokenPrice, Usage } from '../shared/types.js';
 
 /**
  * The tokens of `text`, counted without a tokenizer and on the high side: four ASCII characters
@@ -34,4 +35,43 @@ export function estimateTurn(
 	const tokens = estimateTokens(text);
 	const perChar = text.length > 0 ? tokens / text.length : 0.25;
 	return limits.maxSteps * (Math.ceil(tokens + limits.pageChars * perChar) + limits.maxOutputTokens);
+}
+
+/** `n` without what floating-point arithmetic added past the sixth decimal (15.000000000000002 is 15). */
+export function withoutNoise(n: number): number {
+	return Number(n.toFixed(6));
+}
+
+/** `n` rounded up to a whole number, which a `Store` counter needs. */
+export function wholeUp(n: number): number {
+	return Math.ceil(withoutNoise(n));
+}
+
+/**
+ * The cost of the turn `estimateTurn` counted as `tokens`, in micro-dollars (tokens times USD per
+ * 1M tokens): every step writes `maxOutputTokens`, and the rest of its tokens are input.
+ */
+export function estimateCost(
+	tokens: number,
+	limits: Pick<Limits, 'maxSteps' | 'maxOutputTokens'>,
+	price: TokenPrice
+): number {
+	const output = limits.maxSteps * limits.maxOutputTokens;
+	return (tokens - output) * price.input + output * price.output;
+}
+
+/**
+ * The cost of one step's reported usage, in micro-dollars. `inputTokens` is the total and includes
+ * what was read from and written to the provider's cache, which have prices of their own.
+ */
+export function usageCost(usage: Usage, price: Required<TokenPrice>): number {
+	const read = usage.inputTokenDetails?.cacheReadTokens ?? 0;
+	const write = usage.inputTokenDetails?.cacheWriteTokens ?? 0;
+	const rest = Math.max(0, (usage.inputTokens ?? 0) - read - write);
+	return (
+		rest * price.input +
+		read * price.cacheRead +
+		write * price.cacheWrite +
+		(usage.outputTokens ?? 0) * price.output
+	);
 }

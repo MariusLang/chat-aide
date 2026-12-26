@@ -18,7 +18,10 @@ export type {
 	MessageEvent,
 	ResponseEvent,
 	RefusedEvent,
-	ErrorEvent
+	ErrorEvent,
+	AdmitEvent,
+	AdmitVerdict,
+	TokenPrice
 } from '@chat-aide/core';
 
 export type ChatHandler = CoreChatHandler<RequestEvent>;

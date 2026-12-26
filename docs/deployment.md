@@ -87,14 +87,20 @@ const store: Store = {
 export const handle = aide({ provider, origin: env.ORIGIN, store, salt: env.AIDE_SALT });
 ```
 
+**A monthly budget (`siteTokensPerMonth`, `siteCostPerMonth`) needs a persistent store.**
+`memoryStore()` starts at zero on every restart or deploy. That hardly matters over a day, but
+over a month it does, even with one long-lived process. The store behind your `Store` has to keep
+its counters across its own restarts too.
+
 `incr` must be atomic, resolve to the counter's new value and accept a negative `by`: a budget is
 decided from the value one `incr` answers, and a turn's reservation is cut and settled by adding
-the difference.
+the difference. It is always called with whole numbers (cost is counted in micro-dollars,
+1 USD = 1 000 000), so Redis `INCRBY` is enough. A TTL can be up to 31 days plus a minute.
 
-What the library keeps in it: rate-limit counters (`aide:rl:*`, one window), day token counters
-(`aide:tok:*`, a UTC day plus a minute), pages (`aide:page:*`, kept `2 × cache.ttlSeconds`) and
-misses (`aide:miss:*`, 60 s). A page that says `noindex` is kept as a miss for `cache.ttlSeconds`,
-without its text.
+What the library keeps in it: rate-limit counters (`aide:rl:*`, one window), token counters
+(`aide:tok:*`, a UTC day or a UTC month), the month's cost counter (`aide:cost:*`), pages
+(`aide:page:*`, kept `2 × cache.ttlSeconds`) and misses (`aide:miss:*`, 60 s). A page that says
+`noindex` is kept as a miss for `cache.ttlSeconds`, without its text.
 
 The interface has no delete, so the store cannot evict: the per-instance cache is an LRU of
 `maxPages` pages and `maxPages` misses, but entries in a shared store live until their TTL.

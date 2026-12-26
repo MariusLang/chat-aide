@@ -171,10 +171,38 @@ export interface RateLimitConfig {
 	warmups: number;
 }
 
+/** USD per 1M tokens. */
+export interface TokenPrice {
+	input: number;
+	output: number;
+	/** Defaults to `input`, never assumed cheaper than told. */
+	cacheRead?: number;
+	/** Defaults to 1.25 x `input`. */
+	cacheWrite?: number;
+}
+
 export interface BudgetConfig {
 	tokensPerDay: number | false;
 	siteTokensPerDay: number | false;
+	siteTokensPerMonth: number | false;
+	/** In USD; needs `price`. */
+	siteCostPerMonth: number | false;
+	price?: TokenPrice;
 }
+
+/** `BudgetConfig` after `resolveConfig`: the cache prices filled. */
+export interface ResolvedBudget extends BudgetConfig {
+	price?: Required<TokenPrice>;
+}
+
+export interface AdmitEvent {
+	sessionId: string;
+	route: string;
+}
+
+export type AdmitVerdict = 'ok' | 'budget_exhausted';
+/** The developer's own say on a chat turn, for a limit the library cannot count. */
+export type AdmitFn = (event: AdmitEvent) => AdmitVerdict | Promise<AdmitVerdict>;
 
 export interface LlmsConfig {
 	read: boolean;
@@ -223,6 +251,8 @@ export interface AideConfig<E extends AideEvent = AideEvent> extends Callbacks {
 	salt?: string;
 	allowedOrigins?: string[];
 	authorize?: AuthorizeFn<E>;
+	/** Asked before each chat turn; anything but `'ok'` refuses it as `budget_exhausted`. */
+	admit?: AdmitFn;
 	clientKey?: ClientKeyFn<E>;
 	caching?: boolean;
 	suggestions?: Suggestions;
@@ -245,11 +275,12 @@ export interface ResolvedConfig<E extends AideEvent = AideEvent> extends Callbac
 	limits: Limits;
 	limitCeilings: Limits;
 	rateLimit: RateLimitConfig | false;
-	budget: BudgetConfig | false;
+	budget: ResolvedBudget | false;
 	store?: Store;
 	salt?: string;
 	allowedOrigins: string[];
 	authorize?: AuthorizeFn<E>;
+	admit?: AdmitFn;
 	clientKey?: ClientKeyFn<E>;
 	caching: boolean;
 	suggestions?: Suggestions;
